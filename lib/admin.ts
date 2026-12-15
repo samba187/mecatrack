@@ -64,6 +64,10 @@ export interface Pilotage {
   visitesAujourdhui: number;
   visites7j: number;
   visitesTotal: number;
+  /** Vues par jour sur les 14 derniers jours, du plus ancien au plus récent. */
+  visitesParJour: { jour: string; vues: number }[];
+  /** Comptes ayant créé au moins un dossier. */
+  actives: number;
   essaisBientot: { nom: string; email: string | null; jours: number }[];
   smsMois: number;
   supportTotal: number;
@@ -73,6 +77,7 @@ export interface Pilotage {
     sujet: string | null;
     message: string;
     created_at: string;
+    traite: boolean;
   }[];
   derniersComptes: {
     id: string;
@@ -125,6 +130,7 @@ export async function donneesPilotage(): Promise<Pilotage> {
   let visitesAujourdhui = 0;
   let visites7j = 0;
   let visitesTotal = 0;
+  let lignesVisites: { jour: string; vues: number }[] = [];
 
   // Le pilotage lit TOUJOURS la vraie base dès que Supabase est configuré. On
   // teste DEMO_MODE (absence de Supabase, en local/build) et non estDemo() :
@@ -141,12 +147,23 @@ export async function donneesPilotage(): Promise<Pilotage> {
     visitesAujourdhui = 12;
     visites7j = 43;
     visitesTotal = 128;
+    supportTotal = 1;
+    supportNonTraite = 1;
+    lignesVisites = [3, 5, 2, 8, 6, 4, 9, 7, 5, 11, 6, 8, 10, 12].map(
+      (vues, i) => ({
+        jour: new Date(Date.now() - (13 - i) * 86400000)
+          .toISOString()
+          .slice(0, 10),
+        vues,
+      })
+    );
     messagesSupport = [
       {
         email: "contact@garage-lemoine.fr",
         sujet: "Question",
         message: "Exemple de message de support (démo).",
         created_at: new Date().toISOString(),
+        traite: false,
       },
     ];
     journal = [
@@ -175,7 +192,7 @@ export async function donneesPilotage(): Promise<Pilotage> {
         .limit(40),
       admin
         .from("support_messages")
-        .select("email, sujet, message, created_at")
+        .select("email, sujet, message, created_at, traite")
         .order("created_at", { ascending: false })
         .limit(15),
     ]);
@@ -210,6 +227,7 @@ export async function donneesPilotage(): Promise<Pilotage> {
       admin.from("visites").select("vues").eq("jour", aujourdhui).maybeSingle(),
     ]);
     const lignes = (vTout.data ?? []) as { jour: string; vues: number }[];
+    lignesVisites = lignes;
     visitesTotal = lignes.reduce((s, r) => s + (r.vues ?? 0), 0);
     visites7j = lignes
       .filter((r) => r.jour >= il7)
@@ -260,6 +278,17 @@ export async function donneesPilotage(): Promise<Pilotage> {
   garagesSansDossier.sort(
     (a, b) => new Date(a.cree).getTime() - new Date(b.cree).getTime()
   );
+
+  const vuesParJour = new Map<string, number>();
+  for (const l of lignesVisites)
+    vuesParJour.set(l.jour, (vuesParJour.get(l.jour) ?? 0) + (l.vues ?? 0));
+  const visitesParJour = Array.from({ length: 14 }, (_, i) => {
+    const j = new Date(now - (13 - i) * jour).toISOString().slice(0, 10);
+    return { jour: j, vues: vuesParJour.get(j) ?? 0 };
+  });
+  const actives = garages.filter(
+    (g) => (dossiersParGarage.get(g.id) ?? 0) > 0
+  ).length;
 
   const derniersComptes = [...garages]
     .sort(
@@ -339,6 +368,8 @@ export async function donneesPilotage(): Promise<Pilotage> {
     visitesAujourdhui,
     visites7j,
     visitesTotal,
+    visitesParJour,
+    actives,
     essaisBientot: essaisBientot.slice(0, 8),
     smsMois,
     supportTotal,
