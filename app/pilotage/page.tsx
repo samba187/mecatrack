@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
   ArrowRight,
@@ -68,6 +69,28 @@ function Section({
       </div>
       <div className="px-5 py-4">{children}</div>
     </section>
+  );
+}
+
+function LienGarage({
+  id,
+  className,
+  children,
+}: {
+  id: string;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <Link
+      href={`/pilotage/garage/${id}`}
+      className={cn(
+        "text-ink underline decoration-slate-300 underline-offset-2 transition hover:text-accent-700 hover:decoration-accent-400",
+        className
+      )}
+    >
+      {children}
+    </Link>
   );
 }
 
@@ -455,18 +478,14 @@ function Revenus({ d }: { d: Pilotage }) {
 function Comptes({ d }: { d: Pilotage }) {
   return (
     <Section
-      titre="Derniers comptes"
-      detail={
-        d.derniersComptes.length < d.garages
-          ? `${d.derniersComptes.length} plus récents sur ${d.garages}`
-          : `${d.garages} compte${d.garages > 1 ? "s" : ""}`
-      }
+      titre="Comptes garages"
+      detail={`${d.garages} compte${d.garages > 1 ? "s" : ""} · cliquez un nom pour tout voir`}
     >
       {d.derniersComptes.length === 0 ? (
         <Vide>Aucun compte pour l&apos;instant.</Vide>
       ) : (
         <ul className="-my-1 divide-y divide-slate-100">
-          {d.derniersComptes.map((g) => {
+          {d.derniersComptes.slice(0, 12).map((g) => {
             const jours = g.finEssai
               ? Math.ceil((new Date(g.finEssai).getTime() - Date.now()) / 86400000)
               : null;
@@ -477,7 +496,9 @@ function Comptes({ d }: { d: Pilotage }) {
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium text-ink">{g.nom}</span>
+                    <LienGarage id={g.id} className="font-medium">
+                      {g.nom}
+                    </LienGarage>
                     <Plan plan={g.plan} />
                     {g.plan === "trial" && jours !== null && jours > 0 && (
                       <span
@@ -533,6 +554,35 @@ function Comptes({ d }: { d: Pilotage }) {
           })}
         </ul>
       )}
+      {d.derniersComptes.length > 12 && (
+        <details className="group mt-2 border-t border-slate-100 pt-2">
+          <summary className="cursor-pointer list-none text-xs font-semibold text-primary-600 hover:text-primary-800">
+            <span className="group-open:hidden">
+              Voir les {d.derniersComptes.length - 12} autres comptes
+            </span>
+            <span className="hidden group-open:inline">Masquer</span>
+          </summary>
+          <ul className="mt-1 divide-y divide-slate-100">
+            {d.derniersComptes.slice(12).map((g) => (
+              <li
+                key={g.id}
+                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2 text-sm"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <LienGarage id={g.id} className="truncate font-medium">
+                    {g.nom}
+                  </LienGarage>
+                  <Plan plan={g.plan} />
+                </span>
+                <span className="text-xs text-slate-400">
+                  {g.dossiers} dossier{g.dossiers > 1 ? "s" : ""} · inscrit le{" "}
+                  {formatDate(g.cree)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
     </Section>
   );
 }
@@ -547,7 +597,9 @@ function EssaisBientot({ d }: { d: Pilotage }) {
           {d.essaisBientot.map((e, i) => (
             <li key={i} className="flex items-center justify-between gap-3 py-2 text-sm">
               <span className="min-w-0">
-                <span className="block truncate font-medium text-ink">{e.nom}</span>
+                <LienGarage id={e.id} className="block truncate font-medium">
+                  {e.nom}
+                </LienGarage>
                 {e.email && (
                   <span className="block truncate text-xs text-slate-400">{e.email}</span>
                 )}
@@ -582,7 +634,9 @@ function SansDossier({ d }: { d: Pilotage }) {
           {d.garagesSansDossier.map((g) => (
             <li key={g.id} className="flex flex-col gap-2 py-2.5 text-sm">
               <span className="min-w-0">
-                <span className="block truncate font-medium text-ink">{g.nom}</span>
+                <LienGarage id={g.id} className="block truncate font-medium">
+                  {g.nom}
+                </LienGarage>
                 <span className="block truncate text-xs text-slate-400">
                   {g.email} · inscrit le {formatDate(g.cree)}
                 </span>
