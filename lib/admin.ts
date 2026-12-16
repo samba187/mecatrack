@@ -4,7 +4,15 @@ import { DEMO_MODE } from "./config";
 import { demoDb } from "./demo/store";
 import { stripe, stripeConfigure } from "./stripe";
 import { supabaseAdmin } from "./supabase/server";
-import type { Garage } from "./types";
+import type {
+  Devis,
+  Dossier,
+  Garage,
+  HistoriqueStatut,
+  Message,
+  Notification,
+  Photo,
+} from "./types";
 
 const PRIX = { atelier: 34, pro: 59 } as const;
 
@@ -68,7 +76,7 @@ export interface Pilotage {
   visitesParJour: { jour: string; vues: number }[];
   /** Comptes ayant créé au moins un dossier. */
   actives: number;
-  essaisBientot: { nom: string; email: string | null; jours: number }[];
+  essaisBientot: { id: string; nom: string; email: string | null; jours: number }[];
   smsMois: number;
   supportTotal: number;
   supportNonTraite: number;
@@ -254,7 +262,7 @@ export async function donneesPilotage(): Promise<Pilotage> {
       if (fin > now) {
         essaisEnCours++;
         const jours = Math.ceil((fin - now) / jour);
-        if (jours <= 5) essaisBientot.push({ nom: g.nom, email: g.email, jours });
+        if (jours <= 5) essaisBientot.push({ id: g.id, nom: g.nom, email: g.email, jours });
       } else expires++;
     } else expires++;
 
@@ -295,7 +303,6 @@ export async function donneesPilotage(): Promise<Pilotage> {
       (a, b) =>
         new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
     )
-    .slice(0, 12)
     .map((g) => ({
       id: g.id,
       nom: g.nom,
@@ -380,4 +387,180 @@ export async function donneesPilotage(): Promise<Pilotage> {
     journal,
     stripe: stripeInfo,
   };
+}
+
+/* ── Fiche détaillée d'un garage (pilotage) ───────────────────────────── */
+
+export type DevisPilotage = Omit<Devis, "signature_base64">;
+
+export interface DossierPilotage {
+  dossier: Dossier;
+  photos: Photo[];
+  devis: DevisPilotage[];
+  messages: Message[];
+  historique: HistoriqueStatut[];
+}
+
+export interface FicheGarage {
+  garage: Garage;
+  dossiers: DossierPilotage[];
+  supports: {
+    sujet: string | null;
+    message: string;
+    traite: boolean;
+    created_at: string;
+  }[];
+  notifications: Notification[];
+  sms: { mois: string; count: number }[];
+  journal: Pilotage["journal"];
+}
+
+// Pas de signature_base64 : une image par devis signé, inutile ici et lourd.
+const COLONNES_DEVIS =
+  "id, dossier_id, numero, type, lignes, montant_ht, tva_pct, montant_ttc, description, statut, signature_at, signe_par, facture_numero, facture_at, created_at";
+
+const parDate = (sens: 1 | -1) => (a: { created_at: string }, b: { created_at: string }) =>
+  sens * (new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+
+/**
+ * Tout ce qu'un garage a fait sur Fiavo : dossiers, échanges avec ses
+ * clients, devis/factures, photos, statuts, support, SMS, journal. Lecture
+ * avec la clé service (le fondateur voit tous les garages, hors RLS).
+ */
+export async function ficheGarage(id: string): Promise<FicheGarage | null> {
+  if (DEMO_MODE) {
+    const db = await demoDb();
+    if (db.garage.id !== id) return null;
+    const dossiers = [...db.dossiers]
+      .filter((d) => d.garage_id === id)
+      .sort(parDate(-1))
+      .map((dossier) => ({
+        dossier,
+        photos: db.photos.filter((p) => p.dossier_id === dossier.id),
+        devis: db.devis
+          .filter((x) => x.dossier_id === dossier.id)
+          .sort(parDate(-1))
+          .map((x) => {
+            const reste: DevisPilotage & { signature_base64?: string | null } = { ...x };
+            delete reste.signature_base64;
+            return reste as DevisPilotage;
+          }),
+        messages: db.messages
+          .filter((m) => m.dossier_id === dossier.id)
+          .sort(parDate(1)),
+        historique: db.historique
+          .filter((h) => h.dossier_id === dossier.id)
+          .sort(parDate(-1)),
+      }));
+    return {
+      garage: db.garage,
+      dossiers,
+      supports: [],
+      notifications: [...db.notifications].sort(parDate(-1)).slice(0, 30),
+      sms: Object.entries(db.smsParMois)
+        .map(([mois, count]) => ({ mois, count }))
+        .sort((a, b) => b.mois.localeCompare(a.mois)),
+      journal: [],
+    };
+  }
+
+  const admin = supabaseAdmin();
+  const { data: garage } = await admin
+    .from("garages")
+    .select("*")
+    .eq("id", id)
+    .maybeSingle();
+  if (!garage) return null;
+  const g = garage as Garage;
+
+  const [dRes, supRes, notifRes, smsRes, jRes] = await Promise.all([
+    admin
+      .from("dossiers")
+      .select("*")
+      .eq("garage_id", id)
+      .order("created_at", { ascending: false }),
+    admin
+      .from("support_messages")
+      .select("sujet, message, traite, created_at")
+      .eq("garage_id", id)
+      .order("created_at", { ascending: false }),
+    admin
+      .from("notifications")
+      .select("*")
+      .eq("garage_id", id)
+      .order("created_at", { ascending: false })
+      .limit(30),
+    admin
+      .from("sms_usage")
+      .select("mois, count")
+      .eq("garage_id", id)
+      .order("mois", { ascending: false }),
+    admin
+      .from("journal")
+      .select("*")
+      .in("garage", [g.nom, g.email].filter(Boolean) as string[])
+      .order("created_at", { ascending: false })
+      .limit(30),
+  ]);
+
+  const dossiers = (dRes.data ?? []) as Dossier[];
+  const ids = dossiers.map((d) => d.id);
+  let photos: Photo[] = [];
+  let devis: DevisPilotage[] = [];
+  let messages: Message[] = [];
+  let historique: HistoriqueStatut[] = [];
+  if (ids.length > 0) {
+    const [pRes, dvRes, mRes, hRes] = await Promise.all([
+      admin.from("photos").select("*").in("dossier_id", ids),
+      admin
+        .from("devis")
+        .select(COLONNES_DEVIS)
+        .in("dossier_id", ids)
+        .order("created_at", { ascending: false }),
+      admin
+        .from("messages")
+        .select("*")
+        .in("dossier_id", ids)
+        .order("created_at", { ascending: true }),
+      admin
+        .from("historique_statuts")
+        .select("*")
+        .in("dossier_id", ids)
+        .order("created_at", { ascending: false }),
+    ]);
+    photos = await signerPhotosAdmin((pRes.data ?? []) as Photo[]);
+    devis = (dvRes.data ?? []) as unknown as DevisPilotage[];
+    messages = (mRes.data ?? []) as Message[];
+    historique = (hRes.data ?? []) as HistoriqueStatut[];
+  }
+
+  return {
+    garage: g,
+    dossiers: dossiers.map((dossier) => ({
+      dossier,
+      photos: photos.filter((p) => p.dossier_id === dossier.id),
+      devis: devis.filter((x) => x.dossier_id === dossier.id),
+      messages: messages.filter((m) => m.dossier_id === dossier.id),
+      historique: historique.filter((h) => h.dossier_id === dossier.id),
+    })),
+    supports: (supRes.data ?? []) as FicheGarage["supports"],
+    notifications: (notifRes.data ?? []) as Notification[],
+    sms: (smsRes.data ?? []) as FicheGarage["sms"],
+    journal: (jRes.data ?? []) as Pilotage["journal"],
+  };
+}
+
+/** Les photos sont dans un bucket privé : URLs signées d'une heure, en un seul appel. */
+async function signerPhotosAdmin(photos: Photo[]): Promise<Photo[]> {
+  const chemins = photos
+    .map((p) => p.url)
+    .filter((u) => !u.startsWith("data:") && !u.startsWith("http"));
+  if (chemins.length === 0) return photos;
+  const { data } = await supabaseAdmin()
+    .storage.from("photos")
+    .createSignedUrls(chemins, 3600);
+  const signees = new Map(
+    (data ?? []).map((s) => [s.path, s.signedUrl] as const)
+  );
+  return photos.map((p) => ({ ...p, url: signees.get(p.url) ?? p.url }));
 }
